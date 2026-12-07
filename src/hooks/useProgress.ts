@@ -301,12 +301,17 @@ export function useProgress() {
 
   const markNotStarted = useCallback(
     (day: number) => {
-      updateProgress((prev) => ({
-        ...prev,
-        completedDays: prev.completedDays.filter((d) => d !== day),
-        inProgressDays: prev.inProgressDays.filter((d) => d !== day),
-        updatedAt: new Date().toISOString(),
-      }));
+      updateProgress((prev) => {
+        const nextChecklists = { ...prev.dailyChecklists };
+        delete nextChecklists[day];
+        return {
+          ...prev,
+          completedDays: prev.completedDays.filter((d) => d !== day),
+          inProgressDays: prev.inProgressDays.filter((d) => d !== day),
+          dailyChecklists: nextChecklists,
+          updatedAt: new Date().toISOString(),
+        };
+      });
     },
     [updateProgress]
   );

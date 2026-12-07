@@ -1,4 +1,4 @@
-import type { ProgressState } from '../types/curriculum';
+import { ProgressState } from '../types/curriculum';
 
 const STORAGE_KEY = 'it_english_roadmap_progress_v1';
 
@@ -23,17 +23,40 @@ function sanitizeDayArray(input: unknown): number[] {
   return Array.from(unique).sort((a, b) => a - b);
 }
 
+function extractChecklistBlocks(value: unknown): string[] {
+  const rawItems = Array.isArray(value)
+    ? value
+    : value && typeof value === 'object'
+    ? Object.values(value as Record<string, unknown>)
+    : [];
+  return Array.from(
+    new Set(rawItems.filter((item): item is string => typeof item === 'string'))
+  );
+}
+
 function sanitizeChecklists(input: unknown): Record<number, string[]> {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+  if (!input || typeof input !== 'object') {
     return {};
   }
   const result: Record<number, string[]> = {};
+
+  if (Array.isArray(input)) {
+    input.forEach((value, index) => {
+      if (index >= 1 && index <= 180) {
+        const blocks = extractChecklistBlocks(value);
+        if (blocks.length > 0) {
+          result[index] = blocks;
+        }
+      }
+    });
+    return result;
+  }
+
   for (const [key, value] of Object.entries(input)) {
-    const day = Number(key);
-    if (Number.isInteger(day) && day >= 1 && day <= 180 && Array.isArray(value)) {
-      const blocks = Array.from(
-        new Set(value.filter((item): item is string => typeof item === 'string'))
-      );
+    const normalizedKey = key.startsWith('day_') ? key.slice(4) : key;
+    const day = Number(normalizedKey);
+    if (Number.isInteger(day) && day >= 1 && day <= 180) {
+      const blocks = extractChecklistBlocks(value);
       if (blocks.length > 0) {
         result[day] = blocks;
       }

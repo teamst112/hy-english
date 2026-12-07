@@ -39,28 +39,68 @@ function sanitizeDayArray(input: unknown): number[] {
   return Array.from(unique).sort((a, b) => a - b);
 }
 
+function extractBlockArray(value: unknown): string[] {
+  const rawItems = Array.isArray(value)
+    ? value
+    : value && typeof value === 'object'
+    ? Object.values(value as Record<string, unknown>)
+    : [];
+
+  return Array.from(
+    new Set(
+      rawItems.filter(
+        (item): item is string =>
+          typeof item === 'string' && VALID_BLOCK_IDS.has(item)
+      )
+    )
+  );
+}
+
 function sanitizeChecklists(input: unknown): Record<number, string[]> {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+  if (!input || typeof input !== 'object') {
     return {};
   }
   const result: Record<number, string[]> = {};
+
+  if (Array.isArray(input)) {
+    input.forEach((value, index) => {
+      if (index >= 1 && index <= 180) {
+        const cleanBlocks = extractBlockArray(value);
+        if (cleanBlocks.length > 0) {
+          result[index] = cleanBlocks;
+        }
+      }
+    });
+    return result;
+  }
+
   for (const [key, value] of Object.entries(input)) {
-    const day = Number(key);
-    if (Number.isInteger(day) && day >= 1 && day <= 180 && Array.isArray(value)) {
-      const cleanBlocks = Array.from(
-        new Set(
-          value.filter(
-            (item): item is string =>
-              typeof item === 'string' && VALID_BLOCK_IDS.has(item)
-          )
-        )
-      );
+    const normalizedKey = key.startsWith('day_') ? key.slice(4) : key;
+    const day = Number(normalizedKey);
+    if (Number.isInteger(day) && day >= 1 && day <= 180) {
+      const cleanBlocks = extractBlockArray(value);
       if (cleanBlocks.length > 0) {
         result[day] = cleanBlocks;
       }
     }
   }
   return result;
+}
+
+function serializeForFirebase(state: SanitizedProgressState): Record<string, unknown> {
+  const encodedChecklists: Record<string, string[]> = {};
+  for (const [dayKey, blocks] of Object.entries(state.dailyChecklists)) {
+    if (blocks.length > 0) {
+      encodedChecklists[`day_${dayKey}`] = blocks;
+    }
+  }
+  return {
+    completedDays: state.completedDays,
+    inProgressDays: state.inProgressDays,
+    lastVisitedDay: state.lastVisitedDay,
+    dailyChecklists: encodedChecklists,
+    updatedAt: state.updatedAt,
+  };
 }
 
 function sanitizeProgressPayload(input: unknown): SanitizedProgressState | null {
@@ -199,7 +239,7 @@ async function startServer() {
           'Content-Type': 'application/json',
           Accept: 'application/json',
         },
-        body: JSON.stringify(sanitized),
+        body: JSON.stringify(serializeForFirebase(sanitized)),
         signal: AbortSignal.timeout(8000),
       });
 
@@ -230,7 +270,7 @@ async function startServer() {
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
-    app.get('/{*path}', (_req: Request, res: Response) => {
+    app.get('*', (_req: Request, res: Response) => {
       const indexFile = path.join(distDir, 'index.html');
       if (fs.existsSync(indexFile)) {
         res.sendFile(indexFile);

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ALL_LESSONS, PHASES, getPhaseForDay } from '../data/curriculum';
-import type { LessonStatus, PhaseInfo, ProgressState } from '../types/curriculum';
+import { LessonStatus, PhaseInfo, ProgressState } from '../types/curriculum';
 import {
   clearProgress,
   hasAnyProgress,
@@ -39,52 +39,67 @@ export function useProgress() {
   const syncConfiguredRef = useRef<boolean | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const isHydratedRef = useRef<boolean>(false);
+  const lastLocalMutationAtRef = useRef<number>(0);
 
   useEffect(() => {
     latestProgressRef.current = progress;
     saveProgress(progress);
   }, [progress]);
 
-  const pushToCloud = useCallback(async (stateToSave: ProgressState) => {
-    if (syncConfiguredRef.current === false) {
-      return;
-    }
-    setSyncStatus('syncing');
-    setSyncError(null);
-    try {
-      const res = await fetch('/api/progress', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(stateToSave),
-      });
-      const contentType = res.headers.get('content-type') || '';
-      if (res.status === 404 || !contentType.includes('application/json')) {
-        syncConfiguredRef.current = false;
-        setSyncStatus('error');
-        setSyncError(
-          'Backend API (/api/progress) is not running on this server. Start with "npm run dev" (port 3000) instead of standalone Vite.'
-        );
+  const pushToCloud = useCallback(
+    async (stateToSave: ProgressState, isUnloading = false) => {
+      if (syncConfiguredRef.current === false) {
         return;
       }
-      const data = (await res.json()) as ApiProgressResponse;
-      if (res.status === 503 || data.configured === false) {
-        syncConfiguredRef.current = false;
-        setSyncStatus('unconfigured');
-        return;
+      if (!isUnloading) {
+        setSyncStatus('syncing');
+        setSyncError(null);
       }
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to save progress to Firebase');
+      try {
+        const res = await fetch('/api/progress', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(stateToSave),
+          keepalive: true,
+        });
+        const contentType = res.headers.get('content-type') || '';
+        if (res.status === 404 || !contentType.includes('application/json')) {
+          syncConfiguredRef.current = false;
+          if (!isUnloading) {
+            setSyncStatus('error');
+            setSyncError(
+              'Backend API (/api/progress) is not running on this server. Start with "npm run dev" (port 3000) instead of standalone Vite.'
+            );
+          }
+          return;
+        }
+        const data = (await res.json()) as ApiProgressResponse;
+        if (res.status === 503 || data.configured === false) {
+          syncConfiguredRef.current = false;
+          if (!isUnloading) {
+            setSyncStatus('unconfigured');
+          }
+          return;
+        }
+        if (!res.ok) {
+          throw new Error(data.error || 'Failed to save progress to Firebase');
+        }
+        syncConfiguredRef.current = true;
+        if (!isUnloading) {
+          setSyncStatus('synced');
+          setLastSyncedAt(new Date().toISOString());
+        }
+      } catch (err) {
+        if (!isUnloading) {
+          setSyncStatus('error');
+          setSyncError(
+            err instanceof Error ? err.message : 'Unable to sync with Firebase.'
+          );
+        }
       }
-      syncConfiguredRef.current = true;
-      setSyncStatus('synced');
-      setLastSyncedAt(new Date().toISOString());
-    } catch (err) {
-      setSyncStatus('error');
-      setSyncError(
-        err instanceof Error ? err.message : 'Unable to sync with Firebase.'
-      );
-    }
-  }, []);
+    },
+    []
+  );
 
   const scheduleCloudSave = useCallback(
     (_nextState: ProgressState) => {
@@ -96,17 +111,21 @@ export function useProgress() {
       }
       saveTimerRef.current = window.setTimeout(() => {
         saveTimerRef.current = null;
-        void pushToCloud(latestProgressRef.current);
-      }, 300);
+        void pushToCloud(latestProgressRef.current, false);
+      }, 150);
     },
     [pushToCloud]
   );
 
   const syncWithCloud = useCallback(async () => {
+    const fetchStartedAt = Date.now();
     setSyncStatus('syncing');
     setSyncError(null);
     try {
-      const res = await fetch('/api/progress', { method: 'GET' });
+      const res = await fetch('/api/progress', {
+        method: 'GET',
+        cache: 'no-store',
+      });
       const contentType = res.headers.get('content-type') || '';
       if (res.status === 404 || !contentType.includes('application/json')) {
         syncConfiguredRef.current = false;
@@ -133,6 +152,13 @@ export function useProgress() {
 
       syncConfiguredRef.current = true;
       const localState = latestProgressRef.current;
+
+      // If user clicked something while GET was in-flight, keep local state & push it.
+      if (lastLocalMutationAtRef.current > fetchStartedAt) {
+        isHydratedRef.current = true;
+        await pushToCloud(localState);
+        return;
+      }
 
       if (data.progress === null || data.progress === undefined) {
         isHydratedRef.current = true;
@@ -171,18 +197,40 @@ export function useProgress() {
 
   useEffect(() => {
     void syncWithCloud();
+
+    const flushPendingSave = () => {
+      if (saveTimerRef.current !== null && syncConfiguredRef.current !== false) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+        void pushToCloud(latestProgressRef.current, true);
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPendingSave();
+      }
+    };
+
+    window.addEventListener('pagehide', flushPendingSave);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
     return () => {
+      window.removeEventListener('pagehide', flushPendingSave);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
       }
     };
-  }, [syncWithCloud]);
+  }, [syncWithCloud, pushToCloud]);
 
   const updateProgress = useCallback(
     (updater: (prev: ProgressState) => ProgressState) => {
+      lastLocalMutationAtRef.current = Date.now();
       setProgress((prev) => {
         const next = updater(prev);
         latestProgressRef.current = next;
+        saveProgress(next);
         scheduleCloudSave(next);
         return next;
       });

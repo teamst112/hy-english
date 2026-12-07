@@ -1,12 +1,32 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { AppView } from './components/Sidebar';
-import { Sidebar } from './components/Sidebar';
+import { AppView, Sidebar } from './components/Sidebar';
 import { useProgress } from './hooks/useProgress';
 import { useStudyTimer } from './hooks/useStudyTimer';
 import { HomePage } from './pages/HomePage';
 import { LessonPage } from './pages/LessonPage';
 import { ProgressPage } from './pages/ProgressPage';
 import { RoadmapPage } from './pages/RoadmapPage';
+
+function parseHashRoute(fallbackDay: number): { view: AppView; day: number } {
+  if (typeof window === 'undefined') {
+    return { view: 'dashboard', day: fallbackDay };
+  }
+  const hash = window.location.hash.replace(/^#/, '');
+  if (hash === 'roadmap') {
+    return { view: 'roadmap', day: fallbackDay };
+  }
+  if (hash === 'progress') {
+    return { view: 'progress', day: fallbackDay };
+  }
+  const lessonMatch = /^lesson\/(\d+)$/.exec(hash);
+  if (lessonMatch) {
+    const parsedDay = Number(lessonMatch[1]);
+    if (Number.isInteger(parsedDay) && parsedDay >= 1 && parsedDay <= 180) {
+      return { view: 'lesson', day: parsedDay };
+    }
+  }
+  return { view: 'dashboard', day: fallbackDay };
+}
 
 export default function App() {
   const {
@@ -27,13 +47,19 @@ export default function App() {
 
   const timer = useStudyTimer();
 
-  const [currentView, setCurrentView] = useState<AppView>('dashboard');
-  const [selectedDay, setSelectedDay] = useState<number>(() => stats.currentDay);
+  const [initialRoute] = useState(() => parseHashRoute(stats.currentDay));
+  const [currentView, setCurrentView] = useState<AppView>(initialRoute.view);
+  const [selectedDay, setSelectedDay] = useState<number>(initialRoute.day);
   const [selectedPhaseFilter, setSelectedPhaseFilter] = useState<
     number | 'all'
   >('all');
 
   useEffect(() => {
+    const nextHash =
+      currentView === 'lesson' ? `#lesson/${selectedDay}` : `#${currentView}`;
+    if (window.location.hash !== nextHash) {
+      window.history.replaceState(null, '', nextHash);
+    }
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, [currentView, selectedDay]);
 
